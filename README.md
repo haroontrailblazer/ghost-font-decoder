@@ -2,6 +2,8 @@
 
 # Ghost Font Decoder
 
+https://playground.likec4.dev/share/uPAKaklH79/
+
 ### Give AI agents motion vision.
 
 Decode text hidden inside random-dot “ghost font” videos with **Codex**,

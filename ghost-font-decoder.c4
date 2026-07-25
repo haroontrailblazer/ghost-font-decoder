@@ -1,0 +1,729 @@
+// ═══════════════════════════════════════════════════════════════════════════
+//  GHOST FONT DECODER — architecture model
+//  Sources: README.md and "Technical Reference and Operating Guide" v1.0
+//           (Haroon K M, 21 July 2026, MIT).
+//
+//  BOUNDARY DECISION
+//  Inside: decode.py, the four invocation packages that ship in the repo, the
+//  reference fixtures, the per-case evidence store, and the docs site. The
+//  project owns every one of those artefacts and their contents.
+//  Outside: Codex, Claude Code and Claude.ai are agent runtimes the project
+//  neither owns nor controls — it only ships packages that install into them.
+//  Tesseract is a separately installed third-party engine, optional by design.
+//  GitHub and PyPI are distribution channels.
+//
+//  OpenCV and NumPy are deliberately NOT elements. They are linked in-process
+//  and belong in `technology`, not on a diagram. Tesseract is different: it is
+//  a separate executable invoked out of process, so it gets a boundary.
+// ═══════════════════════════════════════════════════════════════════════════
+
+specification {
+
+  color ghost-lime   rgb(163, 230, 53)
+  color ghost-ink    rgb(24, 24, 27)
+  color ghost-amber  rgb(217, 119, 6)
+
+  // ── C4 abstractions, named after the model they implement ────────────────
+
+  element person {
+    notation 'Person'
+    style {
+      shape person
+      color ghost-ink
+    }
+  }
+
+  element softwareSystem {
+    notation 'Software system, in scope'
+    style {
+      color ghost-lime
+      size xl
+    }
+  }
+
+  element externalSystem {
+    notation 'Software system, external'
+    style {
+      color muted
+    }
+  }
+
+  element container {
+    notation 'Container: application or package'
+    style {
+      color ghost-lime
+      size lg
+    }
+  }
+
+  element containerStore {
+    notation 'Container: file store'
+    style {
+      shape storage
+      color ghost-lime
+      size lg
+    }
+  }
+
+  element component {
+    notation 'Component'
+    style {
+      shape component
+      color ghost-lime
+      size sm
+    }
+  }
+
+  // ── relationship kinds, which generate the legend ────────────────────────
+
+  relationship uses {
+    notation 'Primary invocation path'
+    line solid
+    head normal
+  }
+
+  relationship internal {
+    notation 'In-process pipeline step'
+    line dashed
+    color gray
+  }
+
+  relationship persist {
+    notation 'Reads / writes files'
+    line solid
+    head vee
+  }
+
+  relationship verify {
+    notation 'Human visual verification — the governing rule'
+    line dotted
+    color amber
+    head open
+  }
+
+  relationship install {
+    notation 'Packaging and distribution'
+    line dotted
+    color gray
+    head odiamond
+  }
+
+  tag local
+  tag uploaded
+  tag optional
+  tag evidence
+  tag signalpath
+  tag reconstructpath
+
+  deploymentNode workstation {
+    style {
+      color ghost-ink
+      opacity 15%
+    }
+  }
+
+  deploymentNode platform {
+    style {
+      color muted
+      opacity 15%
+    }
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+//  MODEL
+// ═══════════════════════════════════════════════════════════════════════════
+
+model {
+
+  // ── people ───────────────────────────────────────────────────────────────
+
+  operator = person 'Operator' 'Runs the approved command on an authorized clip, then reads both output images before reporting anything'
+
+  reviewer = person 'Second reviewer' 'Confirms ambiguous or high-impact interpretations and signs the case record'
+
+  // ── the software system in scope ─────────────────────────────────────────
+
+  ghost = softwareSystem 'Ghost Font Decoder' 'Recovers text hidden in a moving random-dot field by measuring motion instead of appearance, and produces two inspectable images plus an optional OCR hint' {
+    link https://github.com/haroontrailblazer/ghost-font-decoder 'Repository'
+
+    decoder = container 'Optical-flow decoder' 'decode.py — the authoritative standalone decoder and CLI. Every other surface calls this same code.' {
+      technology 'Python 3.8+ · OpenCV · NumPy'
+      icon tech:python
+
+      cli = component 'CLI' 'video · -o/--out-dir · --method dis|farneback · --stride · --max-frames · --no-ocr'
+
+      signal = component 'Signal extraction' 'Steps 1-5: video in, aligned per-pixel motion evidence out' {
+        #signalpath
+
+        frameReader = component 'Frame reader' 'iter_gray_frames: opens the clip, converts to grayscale, honours stride and max-frames, fails loudly on an unreadable file' {
+          technology 'cv2.VideoCapture · BGR2GRAY'
+        }
+        flowEngine = component 'Dense optical flow' 'A motion vector for every pixel between consecutive frames' {
+          technology 'DISOpticalFlow MEDIUM by default · Farneback pyramid as the explicit fallback'
+        }
+        backgroundEstimator = component 'Background drift estimator' 'Median of all flow vectors per pair, chosen because a median resists the smaller text region'
+        oppositionScorer = component 'Opposition scorer' 'Subtracts the background vector, keeps positive projection onto the opposite direction. Falls back to residual magnitude when background motion is near zero.'
+        driftRegistrar = component 'Drift registrar' 'Holds the letters still while they travel across the clip' {
+          technology '31x31 Gaussian · phaseCorrelate · accepted only when response > 0.05 and shift < 30 px'
+        }
+      }
+
+      reconstruct = component 'Reconstruction' 'Steps 6-10: accumulated evidence in, reviewable output out' {
+        #reconstructpath
+
+        accumulator = component 'Evidence accumulator' 'Translates each pair score back by the cumulative drift and sums into one float image, so repeated letter motion survives and noise does not'
+        thresholder = component 'Normalize and threshold' 'Clip at zero, scale on the 99.5th percentile, 5x5 Gaussian, Otsu split' {
+          technology 'cv2.threshold OTSU'
+        }
+        maskCleaner = component 'Mask cleaner' 'Closes broken strokes and rescues faint glyphs such as an isolated I' {
+          technology '7x7 elliptical close/open · half-Otsu faint pass · connected-component energy test'
+        }
+        artifactFilter = component 'Artifact filter' 'Drops sub-size specks, and wide short bands that touch an edge or span a third of the frame — the camera-pan and registration streaks'
+        outputWriter = component 'Output writer' 'Shared padded crop, upscale to a 1000 px long side capped at 4x, writes both PNGs' {
+          #evidence
+        }
+      }
+
+      ocrHint = component 'OCR hint' 'Optional, never authoritative. Runs on the full mask and adds a geometry check for an isolated uppercase I.' {
+        #optional
+        technology 'pytesseract'
+      }
+    }
+
+    codexSkill = container 'Codex skill package' 'Standardizes the command, the output names and the required visual check inside Codex' {
+      #local
+      technology '.codex-plugin/plugin.json · codex-skills/ghost-decode/SKILL.md · agents/openai.yaml'
+    }
+
+    claudeCodeSkill = container 'Claude Code plugin' 'Marketplace-installable plugin exposing /ghost-decode and a natural-language path' {
+      #local
+      technology '.claude-plugin/plugin.json · claude-skills/ghost-decode/SKILL.md · commands/ghost-decode.md'
+    }
+
+    claudeAiSkill = container 'Claude.ai skill package' 'Self-contained uploadable skill, built into ghost-decode.zip by build-zip.py' {
+      #uploaded
+      technology 'claude-ai-skill/ · build-zip.py'
+    }
+
+    chatPrompt = container 'Portable chat prompt' 'The same workflow as pasteable text for runtimes where nothing can be installed. Least controlled path.' {
+      technology 'prompts/decode-in-chat.md'
+    }
+
+    fixtures = containerStore 'Reference fixtures' 'Sample clip, paused frame, expected reveal and heatmap. The regression check: this sample must visibly read HELLO HUMAN.' {
+      technology 'examples/'
+    }
+
+    caseOutputs = containerStore 'Case evidence store' 'One directory per case holding revealed.png and revealed_heatmap.png, alongside the input identifier, exact command, decoder version and reviewer decision' {
+      #evidence
+      technology 'Per-case output directory'
+    }
+
+    docsSite = container 'Project documentation' 'Project page, technical documentation and the execution-proof assets' {
+      technology 'docs/docs.html · docs/assets/proof/'
+      style {
+        shape browser
+      }
+    }
+  }
+
+  // ── external software systems ────────────────────────────────────────────
+
+  codex = externalSystem 'Codex' 'Agent runtime. Installs the skill from this repository, runs the decoder in its task environment, renders both images and reports the recovered text.'
+
+  claudeCode = externalSystem 'Claude Code' 'Agent runtime in the local command environment. Invoked with /ghost-decode or a plain request.'
+
+  claudeAi = externalSystem 'Claude.ai' 'Hosted chat with code execution. Convenient, but the clip crosses an organizational boundary to get there, so it needs a data-policy review.' {
+    #uploaded
+    style {
+      color ghost-amber
+    }
+  }
+
+  tesseract = externalSystem 'Tesseract OCR' 'Optional third-party OCR engine. Both images are still produced when it is absent.' {
+    #optional
+  }
+
+  github = externalSystem 'GitHub' 'Source of record and plugin marketplace for the Codex and Claude Code packages'
+
+  pypi = externalSystem 'Python Package Index' 'Supplies OpenCV, NumPy and optional pytesseract. Pinned and scanned as a supply-chain control.'
+
+  // ── people to the system ─────────────────────────────────────────────────
+
+  operator -[uses]-> ghost.decoder.cli 'runs one decode against an authorized clip' {
+    technology 'python decode.py VIDEO -o outputs/case-001'
+  }
+  operator -[uses]-> codex 'asks the agent to decode a clip'
+  operator -[uses]-> claudeCode 'asks the agent to decode a clip'
+  operator -[uses]-> claudeAi 'uploads the skill and the clip'
+  operator -[verify]-> ghost.caseOutputs 'reads revealed.png directly and confirms uncertain strokes against the heatmap'
+  operator -[verify]-> ghost.fixtures 'confirms the sample still reads HELLO HUMAN before touching a new case'
+  operator -[uses]-> ghost.docsSite 'reads the handbook before a new case'
+  reviewer -[verify]-> ghost.caseOutputs 'confirms ambiguous or high-impact interpretations'
+  operator -[uses]-> reviewer 'escalates an ambiguous mask'
+
+  // ── invocation surfaces to the decoder ───────────────────────────────────
+
+  codex -[uses]-> ghost.codexSkill 'loads the installed skill'
+  claudeCode -[uses]-> ghost.claudeCodeSkill 'loads the installed plugin'
+  claudeAi -[uses]-> ghost.claudeAiSkill 'loads the uploaded ghost-decode.zip'
+  ghost.codexSkill -[uses]-> ghost.decoder.cli 'runs the bundled decoder and requires a visual check'
+  ghost.claudeCodeSkill -[uses]-> ghost.decoder.cli 'runs the bundled decoder and requires a visual check'
+  ghost.claudeAiSkill -[uses]-> ghost.decoder.cli 'runs the bundled decoder inside the hosted sandbox'
+  ghost.chatPrompt -[uses]-> ghost.decoder.cli 'describes the same workflow without an install'
+
+  // ── distribution and dependencies ────────────────────────────────────────
+
+  github -[install]-> ghost.codexSkill 'plugin source'
+  github -[install]-> ghost.claudeCodeSkill 'marketplace: /plugin marketplace add haroontrailblazer/ghost-font-decoder'
+  pypi -[install]-> ghost.decoder 'OpenCV, NumPy and optional pytesseract, pinned to a tested build'
+  operator -[install]-> ghost.claudeAiSkill 'python claude-ai-skill/build-zip.py, then uploads only ghost-decode.zip'
+
+  // ── inside the decoder ───────────────────────────────────────────────────
+
+  ghost.decoder.cli -[internal]-> ghost.decoder.signal.frameReader 'opens the clip and selects frames'
+  ghost.decoder.signal.frameReader -[internal]-> ghost.decoder.signal.flowEngine 'consecutive grayscale pair'
+  ghost.decoder.signal.flowEngine -[internal]-> ghost.decoder.signal.backgroundEstimator 'dense flow field'
+  ghost.decoder.signal.backgroundEstimator -[internal]-> ghost.decoder.signal.oppositionScorer 'one background vector per pair'
+  ghost.decoder.signal.oppositionScorer -[internal]-> ghost.decoder.signal.driftRegistrar 'per-pair score map'
+  ghost.decoder.signal.driftRegistrar -[internal]-> ghost.decoder.reconstruct.accumulator 'registered score map and cumulative drift'
+  ghost.decoder.reconstruct.accumulator -[internal]-> ghost.decoder.reconstruct.thresholder 'accumulated float score image'
+  ghost.decoder.reconstruct.thresholder -[internal]-> ghost.decoder.reconstruct.maskCleaner 'first binary mask and normalized heatmap'
+  ghost.decoder.reconstruct.maskCleaner -[internal]-> ghost.decoder.reconstruct.artifactFilter 'closed mask with faint glyphs recovered'
+  ghost.decoder.reconstruct.artifactFilter -[internal]-> ghost.decoder.reconstruct.outputWriter 'plausible letter mask'
+  ghost.decoder.reconstruct.outputWriter -[internal]-> ghost.decoder.ocrHint 'full mask, only when OCR is enabled'
+  ghost.decoder.ocrHint -[uses]-> tesseract 'asks for a text hint, treated as a guess'
+
+  // ── reads and writes ─────────────────────────────────────────────────────
+
+  ghost.decoder.signal.frameReader -[persist]-> ghost.fixtures 'reads examples/ghost-message.mp4 during the verification run'
+  ghost.decoder.reconstruct.outputWriter -[persist]-> ghost.caseOutputs 'writes revealed.png and revealed_heatmap.png'
+  codex -[persist]-> ghost.caseOutputs 'renders both images in the task'
+  claudeCode -[persist]-> ghost.caseOutputs 'reads both images back before answering'
+  claudeAi -[persist]-> ghost.caseOutputs 'returns both files to the conversation'
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+//  DEPLOYMENT — container is what a thing is, node is where it runs
+// ═══════════════════════════════════════════════════════════════════════════
+
+deployment {
+
+  analystMachine = workstation 'Analyst workstation' {
+    technology 'Pinned virtual environment · OpenCV 4.12.0.88 verified for the DIS API'
+
+    localDecoder = instanceOf ghost.decoder {
+      title 'decode.py — system of record'
+    }
+    localFixtures = instanceOf ghost.fixtures
+    localCases = instanceOf ghost.caseOutputs {
+      title 'outputs/case-NNN'
+    }
+    localTesseract = instanceOf tesseract {
+      title 'Tesseract, if installed'
+    }
+    codexRuntime = instanceOf codex
+    claudeCodeRuntime = instanceOf claudeCode
+    localCodexSkill = instanceOf ghost.codexSkill
+    localClaudeCodeSkill = instanceOf ghost.claudeCodeSkill
+  }
+
+  hostedChat = platform 'Claude.ai environment' {
+    technology 'The clip is uploaded, so this path needs a data-policy review'
+
+    hostedClaude = instanceOf claudeAi
+    hostedSkill = instanceOf ghost.claudeAiSkill
+    hostedDecoder = instanceOf ghost.decoder {
+      title 'decode.py in the hosted sandbox'
+    }
+    hostedCases = instanceOf ghost.caseOutputs {
+      title 'Outputs produced inside the hosted session'
+    }
+  }
+
+  codeHost = platform 'GitHub' {
+    repo = instanceOf github
+    docs = instanceOf ghost.docsSite
+  }
+
+  packageIndex = platform 'PyPI' {
+    index = instanceOf pypi
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+//  VIEWS — one per C4 level
+// ═══════════════════════════════════════════════════════════════════════════
+
+views {
+
+  // ── Level 1 ──────────────────────────────────────────────────────────────
+  // With the boundary drawn right, `include *` is already the context diagram:
+  // two people, the system as one box, and six things it does not own.
+
+  view index {
+    title 'Level 1 - System Context'
+    description '''
+      Ghost Font Decoder as a single box. Read it as a sentence: an operator
+      runs it on an authorized clip, a second reviewer confirms the result, and
+      it borrows three agent runtimes, one optional OCR engine and two
+      distribution channels. No pipeline internals, no OpenCV.
+    '''
+
+    include *
+
+    // each of these collapses several relationships into one edge, so name
+    // them rather than letting them render as "[...]"
+    include operator -> ghost with {
+      title 'runs one decode, then reads both images before reporting'
+    }
+    include codex -> ghost with {
+      title 'loads the skill, then renders both images in the task'
+    }
+    include claudeCode -> ghost with {
+      title 'loads the plugin, then reads both images back'
+    }
+    include claudeAi -> ghost with {
+      title 'loads the uploaded zip, then returns both files'
+    }
+    include github -> ghost with {
+      title 'plugin source and marketplace for both agent packages'
+    }
+
+    style * {
+      color muted
+    }
+    style ghost {
+      color ghost-lime
+    }
+    style operator, reviewer {
+      color ghost-ink
+    }
+
+    autoLayout TopBottom 140 120
+  }
+
+  // ── Level 2 ──────────────────────────────────────────────────────────────
+
+  view containers of ghost {
+    title 'Level 2 - Containers'
+    description '''
+      One decoder, four ways to invoke it, two file stores and the handbook.
+      Every invocation surface converges on the same decode.py, which is what
+      makes the plain Python path usable as the system of record.
+    '''
+
+    include *
+
+    autoLayout TopBottom 130 100
+  }
+
+  // ── Level 3 ──────────────────────────────────────────────────────────────
+
+  view components of ghost.decoder {
+    title 'Level 3 - Decoder pipeline'
+    description '''
+      The ten pipeline stages, split the way the handbook splits them: steps
+      1-5 turn video into aligned motion evidence, steps 6-10 turn that
+      evidence into two reviewable images.
+    '''
+
+    include *
+    include signal.*
+    include reconstruct.*
+
+    autoLayout LeftRight 120 90
+  }
+
+  view surfaces {
+    title 'Level 2 - Invocation surfaces and the data boundary'
+    description '''
+      The same decoder behind four front ends. The distinction that matters is
+      not convenience, it is where the clip goes: three paths keep it on the
+      workstation, the Claude.ai path moves it.
+    '''
+
+    include
+      operator,
+      ghost.decoder,
+      ghost.codexSkill,
+      ghost.claudeCodeSkill,
+      ghost.claudeAiSkill,
+      ghost.chatPrompt,
+      ghost.caseOutputs,
+      codex,
+      claudeCode,
+      claudeAi,
+      github
+
+    // tag selector, not `include * where` — an unscoped `*` only reaches
+    // top-level elements, so it would highlight Claude.ai and miss the
+    // skill package sitting inside the boundary
+    style element.tag = #uploaded {
+      color ghost-amber
+      notation 'Clip crosses an organizational boundary'
+    }
+
+    autoLayout LeftRight 120 100
+  }
+}
+
+// ── Dynamic views, one per flow in the handbook ─────────────────────────────
+
+views {
+
+  dynamic view setupFlow {
+    title 'Flows / 1 - Install and verify'
+    description '''
+      Handbook sections 10 and 15. The environment check is not ceremony: an
+      OpenCV build without the DIS API fails at the default method, and the
+      sample decoding to HELLO HUMAN is the only proof the environment is sane.
+    '''
+    variant sequence
+
+    operator -> pypi 'pip install -r requirements.txt into a fresh venv'
+    operator <- pypi 'OpenCV, NumPy, optional pytesseract'
+
+    operator -> cli 'hasattr(cv2, DISOpticalFlow_create)?'
+
+    alt {
+      when 'true - a tested build such as OpenCV 4.12.0.88' {
+        operator <- cli 'default DIS method is available'
+      }
+      else 'false - an OpenCV 5 or base build without the DIS API' {
+        operator <- cli 'the default method will fail'
+        operator -> operator 'pin a tested 4.12 build, or commit to --method farneback'
+      }
+    }
+
+    operator -> cli 'python decode.py examples/ghost-message.mp4 -o outputs'
+    cli -> frameReader 'sample clip'
+    outputWriter -> caseOutputs 'revealed.png and revealed_heatmap.png'
+    operator -> caseOutputs 'opens the reveal'
+
+    alt {
+      when 'it visibly reads HELLO HUMAN' {
+        operator -> operator 'environment accepted, record the versions'
+      }
+      else 'anything else' {
+        operator -> operator 'stop. Repair the environment before any real case.'
+      }
+    }
+  }
+
+  dynamic view signalFlow {
+    title 'Flows / 2 - Signal extraction, steps 1 to 5'
+    description '''
+      Runs once per consecutive frame pair. The median is the load-bearing
+      choice in step 3: it treats the majority motion as background and
+      resists the smaller text region rather than averaging it away.
+    '''
+    variant sequence
+
+    cli -> frameReader 'opens the clip, applies --stride and --max-frames'
+
+    loop 'for every consecutive frame pair' {
+      frameReader -> flowEngine 'two grayscale frames'
+
+      alt {
+        when 'default' {
+          flowEngine -> flowEngine 'DISOpticalFlow, MEDIUM preset'
+        }
+        else '--method farneback' {
+          flowEngine -> flowEngine 'multi-level pyramid, the documented fallback'
+        }
+      }
+
+      flowEngine -> backgroundEstimator 'dense flow field, horizontal and vertical'
+      backgroundEstimator -> backgroundEstimator 'median of all vectors, one background vector'
+      backgroundEstimator -> oppositionScorer 'background vector'
+
+      alt {
+        when 'background motion is measurable' {
+          oppositionScorer -> oppositionScorer 'subtract background, keep positive projection onto the opposite direction'
+        }
+        else 'background motion is near zero' {
+          oppositionScorer -> oppositionScorer 'fall back to residual magnitude'
+        }
+      }
+
+      oppositionScorer -> driftRegistrar 'per-pair score map'
+      driftRegistrar -> driftRegistrar '31x31 Gaussian, then phaseCorrelate against the running reference'
+
+      opt 'response > 0.05 and shift < 30 px' {
+        driftRegistrar -> driftRegistrar 'accept the translation into the cumulative drift'
+      }
+
+      driftRegistrar -> accumulator 'registered score map'
+    }
+  }
+
+  dynamic view reconstructFlow {
+    title 'Flows / 3 - Reconstruction, steps 6 to 10'
+    description '''
+      Weak clues repeat where letters are and cancel where they are not, so
+      accumulation is what turns an unreadable per-pair score into a mask.
+      Everything after it is cleanup, and cleanup is where invented structure
+      would enter, which is why the filters are conservative.
+    '''
+    variant sequence
+
+    accumulator -> accumulator 'translate each score back by the cumulative drift and sum'
+    accumulator -> thresholder 'one float score image'
+
+    thresholder -> thresholder 'clip at zero, scale on the 99.5th percentile, 5x5 Gaussian'
+    thresholder -> thresholder 'Otsu split into a first binary mask'
+    thresholder -> maskCleaner 'binary mask and normalized heatmap'
+
+    maskCleaner -> maskCleaner '7x7 elliptical close then open'
+
+    opt 'components below the main threshold' {
+      maskCleaner -> maskCleaner 'half-Otsu faint pass, keep compact components with enough peak energy - this is what saves an isolated I'
+    }
+
+    maskCleaner -> artifactFilter 'cleaned mask'
+    artifactFilter -> artifactFilter 'drop sub-size specks'
+    artifactFilter -> artifactFilter 'reject wide short bands touching an edge or spanning a third of the frame'
+    artifactFilter -> outputWriter 'plausible letter mask'
+
+    outputWriter -> outputWriter 'shared padded crop, upscale to a 1000 px long side, capped at 4x'
+    outputWriter -> caseOutputs 'writes revealed.png and revealed_heatmap.png'
+
+    opt 'OCR enabled and Tesseract present' {
+      outputWriter -> ocrHint 'full mask'
+      try {
+        ocrHint -> tesseract 'image_to_string'
+        ocrHint <- tesseract 'candidate string'
+        ocrHint -> ocrHint 'geometry check for an isolated uppercase I'
+      } catch 'Tesseract missing or unusable' {
+        ocrHint -> ocrHint 'skip silently, both images are already written'
+      }
+    }
+  }
+
+  dynamic view reviewFlow {
+    title 'Flows / 4 - Review and the stop condition'
+    description '''
+      The decision tree from handbook section 11, plus the review checklist
+      from section 6. The bounded part matters most: one normal run and at
+      most one documented fallback. Reprocessing until a result looks like a
+      conventional font is how noise becomes a false message.
+    '''
+    variant sequence
+
+    operator -> caseOutputs 'opens revealed.png'
+
+    alt {
+      when 'connected shapes arranged like text' {
+        operator -> caseOutputs 'confirms uncertain strokes against revealed_heatmap.png'
+
+        alt {
+          when 'soft, rounded or blobby but readable' {
+            operator -> operator 'expected appearance. Stop and report the literal text.'
+          }
+          else 'one or two characters stay ambiguous' {
+            operator -> reviewer 'escalates with both images'
+            reviewer -> caseOutputs 'reads the mask and the heatmap'
+            operator <- reviewer 'confirmed reading, or marked ambiguous'
+          }
+        }
+      }
+      else 'weak, or only specks' {
+        alt {
+          when 'no fallback used yet' {
+            operator -> cli 'one retry: --method farneback, plus --stride 2 only for high-frame-rate input'
+            cli -> caseOutputs 'second pair of images'
+            operator -> caseOutputs 'reads again'
+          }
+          else 'fallback already used, heatmap uniformly dark' {
+            operator -> operator 'report that no text was recovered. Do not invent a message.'
+          }
+        }
+      }
+    }
+
+    opt 'OCR returned something' {
+      operator -> operator 'treat it as a hint. If it disagrees with the shapes, trust the shapes.'
+    }
+
+    operator -> caseOutputs 'files the input identifier, exact command, decoder version, both images and the decision'
+  }
+
+  dynamic view agentFlow {
+    title 'Flows / 5 - Local agent path, Codex and Claude Code'
+    description '''
+      The agent is a front end, not a second decoder. It installs the package,
+      runs the same decode.py, then has to look at the images before it is
+      allowed to answer - which is the whole reason the skill exists rather
+      than a bare prompt.
+    '''
+    variant sequence
+
+    github -> codexSkill 'plugin marketplace install'
+    operator -> codex 'what does ghost-video.mp4 say?'
+    codex -> codexSkill 'loads the skill instructions'
+
+    try {
+      codexSkill -> cli 'python decode.py ghost-video.mp4 -o outputs/ghost-message-decoded'
+      cli -> frameReader 'processes the frame pairs, compensating for drift'
+      outputWriter -> caseOutputs 'writes both images'
+      codex -> caseOutputs 'renders the reveal and the heatmap in the task'
+      codex -> codex 'reads the mask itself rather than trusting the OCR string'
+      operator <- codex 'reports the literal text, with both files attached'
+    } catch 'DIS API missing in the runtime OpenCV' {
+      codexSkill -> cli 'single documented retry with --method farneback'
+      operator <- codex 'reports the result and the fallback that was used'
+    }
+  }
+
+  dynamic view hostedFlow {
+    title 'Flows / 6 - Hosted path, Claude.ai'
+    description '''
+      Functionally the same decode. The difference is the boundary: the clip
+      leaves the workstation, so authorization and provider terms are checked
+      before the upload, not after the answer.
+    '''
+    variant sequence
+
+    operator -> operator 'confirms the clip is authorized for inspection and that upload is permitted'
+    operator -> claudeAiSkill 'python claude-ai-skill/build-zip.py'
+    operator <- claudeAiSkill 'ghost-decode.zip, the skill only, never the whole repository'
+    operator -> claudeAi 'uploads the skill under Settings, Capabilities, Skills'
+
+    operator -> claudeAi 'attaches the clip and asks what it says'
+    claudeAi -> claudeAiSkill 'loads the skill'
+    claudeAiSkill -> cli 'runs the bundled decoder in the sandbox'
+    outputWriter -> caseOutputs 'revealed.png and revealed_heatmap.png'
+    claudeAi -> caseOutputs 'returns both files to the conversation'
+    operator <- claudeAi 'reported text plus both images'
+    operator -> caseOutputs 'verifies by reading the reveal, not the reported string'
+  }
+}
+
+// ── Deployment ─────────────────────────────────────────────────────────────
+
+views {
+
+  deployment view production {
+    title 'Deployment / Where each container runs'
+    description '''
+      Container says what a thing is, node says where it runs. decode.py
+      appears twice on purpose: once on the workstation as the system of
+      record, once inside the hosted sandbox. Those two instances are the
+      same code with different data boundaries, and that is the decision the
+      handbook asks a security reviewer to sign off.
+    '''
+    includeAncestors: true
+
+    // `.*` not `.**` — `.**` drops any instance whose only relationships are
+    // with something not deployed, which silently loses the docs site
+    include *
+    include
+      analystMachine.*,
+      hostedChat.*,
+      codeHost.*,
+      packageIndex.*
+
+    autoLayout LeftRight 130 100
+  }
+}
