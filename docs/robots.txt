@@ -1,6 +1,6 @@
 # ================================================================
 # robots.txt - Ghost Font Decoder
-# https://fontdecoder.vercel.app
+# https://ghostfont.haroon.pro
 # Last updated: 2026-07-20
 # ================================================================
 
@@ -88,4 +88,4 @@ Allow: /
 User-agent: *
 Allow: /
 
-Sitemap: https://fontdecoder.vercel.app/sitemap.xml
+Sitemap: https://ghostfont.haroon.pro/sitemap.xml
