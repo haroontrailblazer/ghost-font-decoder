@@ -1,0 +1,14 @@
+# Ghost Font Decoder
+
+> Ghost Font Decoder is an open-source Python decoder and agent plugin. It reveals text hidden in moving random dots, with dense optical flow and OCR.
+
+## Pages
+
+- [Home](https://ghostfont.haroon.pro/): what it does, with examples
+- [Docs](https://ghostfont.haroon.pro/docs): install and use it
+
+## About
+
+- [Source code](https://github.com/haroontrailblazer/ghost-font-decoder)
+- [Case study](https://haroon.pro/work/ghost-font-decoder): how it was made
+- Built by [Haroon K.M](https://haroon.pro/), AI/ML Engineer in Chennai, India
